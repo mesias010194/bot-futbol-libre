@@ -205,8 +205,11 @@ def notificar_telegram(partidos):
         print("[*] Sin partidos importantes en esta franja. No se envía mensaje.")
         return
 
-    tz_peru = timezone(timedelta(hours=-5))
-    hora_actual_pe = datetime.now(timezone.utc).astimezone(tz_peru).hour
+    tz_pe = timezone(timedelta(hours=-5))  # Perú / Colombia / Ecuador
+    tz_ar = timezone(timedelta(hours=-3))  # Argentina / Uruguay / Brasil
+    tz_mx = timezone(timedelta(hours=-6))  # México (CDMX)
+
+    hora_actual_pe = datetime.now(timezone.utc).astimezone(tz_pe).hour
 
     if hora_actual_pe < 12:
         encabezado = f"⚽ <b>{NOMBRE_MARCA.upper()} ▷ Agenda de la Mañana</b>\n"
@@ -219,13 +222,19 @@ def notificar_telegram(partidos):
     mensaje = encabezado + "<i>Señales en vivo HD y Modo Multipantallas</i>\n\n"
 
     for p in partidos[:MAX_PARTIDOS_MENSAJE]:
-        hora_pe = p["datetime_obj"].astimezone(tz_peru).strftime("%H:%M")
+        dt = p["datetime_obj"]
+        h_pe = dt.astimezone(tz_pe).strftime("%H:%M")
+        h_ar = dt.astimezone(tz_ar).strftime("%H:%M")
+        h_mx = dt.astimezone(tz_mx).strftime("%H:%M")
+
         liga = str(p["league"]).replace("<", "").replace(">", "").replace("&", "y")
         local = str(p["homeTeam"]).replace("<", "").replace(">", "").replace("&", "y")
         visita = str(p["awayTeam"]).replace("<", "").replace(">", "").replace("&", "y")
         duelo = f"{local} vs {visita}" if visita else local
 
-        mensaje += f"🏆 <b>{liga}</b>\n⚽ {duelo} — ⏰ {hora_pe} (PE/CO)\n\n"
+        mensaje += f"🏆 <b>{liga}</b>\n"
+        mensaje += f"⚽ {duelo}\n"
+        mensaje += f"⏰ {h_pe} PE/CO · {h_ar} AR · {h_mx} MX\n\n"
 
     mensaje += f"📺 <b>VER EN VIVO AQUÍ:</b> 👉 <a href='{url_web}'>{url_web}</a>"
 
