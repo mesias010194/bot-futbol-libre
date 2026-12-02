@@ -11,23 +11,23 @@ import os
 # 1. PANEL DE CONFIGURACIÓN GENERAL (KAMIKAZE TELEGRAM)
 # ==========================================================
 NOMBRE_MARCA = "Fútbol Libre TV"
-DOMINIO_PRINCIPAL = "www.futbolibre-2.blog"
+DOMINIO_PRINCIPAL = "https://futbolerotv.live/"
 BOT_TOKEN_TELEGRAM = os.environ.get("MI_TOKEN_SECRETO") 
 CANAL_ID_TELEGRAM = "@balonlibre" 
 
 DOMINIOS_INDEXNOW = [
     {
-        "host": "www.futbolibre-2.blog",
+        "host": "https://futbolerotv.live/",
         "key": "391254a6e96a48188f3b6bb64a85220b",
         "keyLocation": "https://www.balonlibre-1.blog/391254a6e96a48188f3b6bb64a85220b"
     },
     {
-        "host": "www.futbolibre-2.blog",
+        "host": "https://futbolerotv.live/",
         "key": "b0fb4526395e43b684ad48ba4c6a7902", 
         "keyLocation": "https://www.balonlibre-1.blog/b0fb4526395e43b684ad48ba4c6a7902"
     },
     {
-        "host": "www.futbolibre-2.blog",
+        "host": "https://futbolerotv.live/",
         "key": "d6e9e3bad3ca42828e74cdeba215d5e7", 
         "keyLocation": "https://www.balonlibre-1.blog/d6e9e3bad3ca42828e74cdeba215d5e7"
     }
