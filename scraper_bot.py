@@ -213,12 +213,19 @@ def notificar_telegram(partidos):
 
     if hora_actual_pe < 12:
         encabezado = f"⚽ <b>{NOMBRE_MARCA.upper()} ▷ Agenda de la Mañana</b>\n"
+        campana = "agenda_manana"
     elif hora_actual_pe < 17:
         encabezado = f"🔴 <b>{NOMBRE_MARCA.upper()} ▷ Partidos de la Tarde</b>\n"
+        campana = "agenda_tarde"
     else:
         encabezado = f"🔥 <b>{NOMBRE_MARCA.upper()} ▷ Jornada Estelar de Noche</b>\n"
+        campana = "agenda_noche"
 
-    url_web = f"https://{DOMINIO_LIMPIO}/"
+    url_utm = (
+        f"https://{DOMINIO_LIMPIO}/"
+        f"?utm_source=telegram&utm_medium=canal&utm_campaign={campana}"
+    )
+
     mensaje = encabezado + "<i>Señales en vivo HD y Modo Multipantallas</i>\n\n"
 
     for p in partidos[:MAX_PARTIDOS_MENSAJE]:
@@ -236,7 +243,7 @@ def notificar_telegram(partidos):
         mensaje += f"⚽ {duelo}\n"
         mensaje += f"⏰ {h_pe} PE/CO · {h_ar} AR · {h_mx} MX\n\n"
 
-    mensaje += f"📺 <b>VER EN VIVO AQUÍ:</b> 👉 <a href='{url_web}'>{url_web}</a>"
+    mensaje += f"👇 <b>Toca el botón para entrar directo a {DOMINIO_LIMPIO}</b>"
 
     res = requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN_TELEGRAM}/sendMessage",
@@ -244,11 +251,21 @@ def notificar_telegram(partidos):
             "chat_id": CANAL_ID_TELEGRAM,
             "text": mensaje,
             "parse_mode": "HTML",
-            "disable_web_page_preview": True
+            "disable_web_page_preview": True,
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {
+                            "text": "📺 VER PARTIDOS EN VIVO AQUÍ",
+                            "url": url_utm
+                        }
+                    ]
+                ]
+            }
         },
         timeout=10
     )
-    print(f"[*] Respuesta Telegram: {res.status_code}")
+    print(f"[*] Respuesta Telegram: {res.status_code} | {res.text}")
 
 if __name__ == "__main__":
     partidos_vip = extraer_partidos()
