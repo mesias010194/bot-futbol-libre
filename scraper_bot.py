@@ -14,15 +14,15 @@ DOMINIO_PRINCIPAL = os.environ.get("DOMINIO_WEB", "futbolerotv.live")
 BOT_TOKEN_TELEGRAM = os.environ.get("MI_TOKEN_SECRETO", "").strip()
 CANAL_ID_TELEGRAM = "@balonlibre"
 
-# Ventana para cron cada 15 min: captura partidos que empiezan entre 5 y 20 min adelante
+# Ventana obligatoria para cron cada 15 min: cubre todos los partidos sin huecos (5 a 20 min antes)
 MINUTOS_MIN = 5
 MINUTOS_MAX = 20
-UMBRAL_VIP = 75  # Estricto: si no hay partidos VIP, el bot guarda silencio
+MAX_ALERTAS_POR_EJECUCION = 3
 
 DOMINIO_LIMPIO = DOMINIO_PRINCIPAL.replace("https://", "").replace("http://", "").strip("/")
 
 # ==========================================================
-# 2. FILTROS DE INTELIGENCIA VIP Y BLOQUEO DE SPAM
+# 2. FILTROS VIP Y BLOQUEO DE SPAM / CATEGORÍAS MENORES
 # ==========================================================
 PALABRAS_BLOQUEADAS = [
     # Categorías menores / femeninas
@@ -34,10 +34,10 @@ PALABRAS_BLOQUEADAS = [
     "promo", "promocion", "registrate", "cuota", "sorteo", "gratis aqui"
 ]
 
-# TIER 1 (+55 pts c/u): Gigantes globales, efecto Messi/CR7 y líderes de tráfico
+# TIER 1: DISPARAN SIEMPRE (sin depender de rival, torneo ni servidores)
 TIER_1 = [
     # Europa Top
-    "real madrid", "barcelona", "fc barcelona", "atletico madrid", "atletico de madrid",
+    "real madrid", "fc barcelona", "atletico madrid", "atletico de madrid",
     "manchester city", "manchester united", "liverpool", "arsenal", "chelsea",
     "psg", "paris saint germain", "bayern munich", "bayern munchen",
     "inter milan", "inter de milan", "ac milan", "juventus",
@@ -48,7 +48,7 @@ TIER_1 = [
     "flamengo", "palmeiras", "corinthians",
     "alianza lima", "universitario",
     "atletico nacional", "millonarios",
-    "nacional", "penarol", "colo colo",
+    "club nacional", "nacional montevideo", "penarol", "colo colo",
     # México Top
     "club america", "chivas", "guadalajara", "cruz azul",
     # Selecciones Top
@@ -57,12 +57,15 @@ TIER_1 = [
     "inglaterra", "england", "alemania", "germany", "portugal", "italia", "italy"
 ]
 
-# TIER 2 (+35 pts c/u): Grandes por país (disparan en clásicos, copas o con 6+ señales)
+# TIER 2: SOLO DISPARAN SI:
+#   a) Juegan contra otro TIER 2 (clásico / duelo fuerte)
+#   b) Es un TORNEO VIP (Libertadores, Champions, Final, etc.)
+#   c) El partido tiene 6 o más servidores activos (demanda alta comprobada)
 TIER_2 = [
     # Argentina
     "racing club", "independiente", "san lorenzo", "rosario central", "newells", "estudiantes",
     # Perú
-    "sporting cristal", "melgar",
+    "sporting cristal", "melgar", "cienciano",
     # Colombia
     "america de cali", "junior", "santa fe", "deportivo cali", "independiente medellin",
     # Chile
@@ -125,7 +128,7 @@ def normalizar(texto):
 
 
 def parsear_fecha_utc(d):
-    # 1) Intenta campo ISO directo (ej. clima-app: "2026-12-05T20:00:00Z")
+    # 1) Intenta campo ISO directo (ej. clima-app: "2026-12-06T20:00:00Z")
     for campo in ("datetime", "dateTime", "start", "startTime", "utcDate"):
         val = d.get(campo)
         if isinstance(val, str) and "T" in val:
@@ -152,35 +155,83 @@ def parsear_fecha_utc(d):
     return None
 
 
-def evaluar_vip(liga, local, visita, num_servidores):
-    texto = normalizar(f"{local} {visita}")
-    liga_norm = normalizar(liga)
-    todo = texto + liga_norm
-
-    # Descarte inmediato por spam, apuestas o categorías menores
-    if any(f" {b} " in todo for b in PALABRAS_BLOQUEADAS):
+def clasificar_equipo(equipo_norm, liga_norm):
+    """Devuelve 1 si es TIER 1, 2 si es TIER 2, o 0 si no está en listas."""
+    eq_limpio = equipo_norm.strip()
+    if not eq_limpio:
         return 0
 
-    puntos = 0
-    hits_t1 = {eq for eq in TIER_1 if f" {eq} " in texto}
-    hits_t2 = {eq for eq in TIER_2 if f" {eq} " in texto}
+    # 1) Barcelona de Ecuador (TIER 2) vs FC Barcelona de España (TIER 1)
+    if " barcelona " in equipo_norm:
+        if any(x in equipo_norm for x in (" barcelona sc ", " guayaquil ")) or any(
+            x in liga_norm for x in (" ecuador ", " ligapro ")
+        ):
+            return 2
+        return 1
 
-    # Caso especial: "America" en Liga MX (sin confundir con Copa America)
-    if " america " in texto and (" mx " in liga_norm or " mexico " in liga_norm):
-        hits_t1.add("club america")
+    # 2) Club América de México (TIER 1) sin confundir con América de Cali (TIER 2)
+    if eq_limpio == "america" or " america mx " in equipo_norm or " club america " in equipo_norm:
+        return 1
 
-    puntos += min(len(hits_t1), 2) * 55
-    puntos += min(len(hits_t2), 2) * 35
+    # 3) Nacional de Uruguay (TIER 1) sin confundir con Nacional Potosí o El Nacional
+    if eq_limpio == "nacional" and not any(x in liga_norm for x in (" bolivia ", " ecuador ", " paraguay ")):
+        return 1
 
-    if num_servidores >= 6:
-        puntos += 30
-    elif num_servidores >= 4:
-        puntos += 20
+    # 4) Búsqueda estándar en TIER 1 y TIER 2
+    if any(f" {club} " in equipo_norm for club in TIER_1):
+        return 1
+    if any(f" {club} " in equipo_norm for club in TIER_2):
+        return 2
 
-    if any(f" {t} " in todo for t in TORNEOS_VIP):
-        puntos += 30
+    return 0
 
-    return puntos
+
+def evaluar_vip(liga, local, visita, num_servidores):
+    """
+    Devuelve (es_vip: bool, prioridad: int, motivo: str).
+    - TIER 1: SIEMPRE dispara.
+    - TIER 2: solo si juega vs otro TIER 2, es TORNEO VIP o tiene 6+ servidores.
+    - Otros: solo si es TORNEO VIP con 6+ servidores.
+    """
+    local_norm = normalizar(local)
+    visita_norm = normalizar(visita)
+    liga_norm = normalizar(liga)
+    todo = local_norm + visita_norm + liga_norm
+
+    if any(f" {b} " in todo for b in PALABRAS_BLOQUEADAS):
+        return False, 0, "bloqueado"
+
+    t_local = clasificar_equipo(local_norm, liga_norm)
+    t_visita = clasificar_equipo(visita_norm, liga_norm)
+    es_torneo_vip = any(f" {t} " in todo for t in TORNEOS_VIP)
+
+    cant_t1 = int(t_local == 1) + int(t_visita == 1)
+    cant_t2 = int(t_local == 2) + int(t_visita == 2)
+
+    # REGLA 1: Al menos un equipo TIER 1 -> SIEMPRE envía
+    if cant_t1 >= 1:
+        prioridad = (cant_t1 * 100) + (cant_t2 * 30) + (25 if es_torneo_vip else 0) + min(num_servidores, 10)
+        return True, prioridad, f"TIER_1({cant_t1})"
+
+    # REGLA 2: Equipos TIER 2 -> requieren otro TIER 2, torneo VIP o 6+ servidores
+    if cant_t2 >= 2:
+        prioridad = 85 + (20 if es_torneo_vip else 0) + min(num_servidores, 10)
+        return True, prioridad, "CLASICO_TIER_2"
+
+    if cant_t2 == 1 and es_torneo_vip:
+        prioridad = 75 + min(num_servidores, 10)
+        return True, prioridad, "TIER_2_TORNEO_VIP"
+
+    if cant_t2 == 1 and num_servidores >= 6:
+        prioridad = 70 + min(num_servidores, 10)
+        return True, prioridad, f"TIER_2_DEMANDA({num_servidores}srv)"
+
+    # REGLA 3: Partido fuera de listas pero en torneo VIP con alta demanda real
+    if es_torneo_vip and num_servidores >= 6:
+        prioridad = 65 + min(num_servidores, 10)
+        return True, prioridad, f"TORNEO_VIP_DEMANDA({num_servidores}srv)"
+
+    return False, 0, "no_cumple_criterio"
 
 
 def extraer_partidos_vip():
@@ -204,10 +255,12 @@ def extraer_partidos_vip():
             continue
 
     if not datos_json:
+        print("[!] Ninguna fuente devolvió partidos.")
         return []
 
     ahora_utc = datetime.now(timezone.utc)
     partidos_vip = {}
+    en_ventana = 0
 
     for item in datos_json:
         d = item.get("attributes", item) if isinstance(item, dict) else {}
@@ -219,12 +272,11 @@ def extraer_partidos_vip():
         if not dt_utc:
             continue
 
-        # Minutos que faltan para el pitazo inicial
         min_faltantes = (dt_utc - ahora_utc).total_seconds() / 60.0
         if not (MINUTOS_MIN <= min_faltantes < MINUTOS_MAX):
             continue
 
-        # Extraer liga y equipos
+        en_ventana += 1
         home = str(d.get("homeTeam") or "").strip()
         away = str(d.get("awayTeam") or "").strip()
         liga = str(d.get("league") or d.get("competition") or "Fútbol").strip()
@@ -246,12 +298,17 @@ def extraer_partidos_vip():
         servers = d.get("servers") or d.get("embeds") or []
         num_servidores = len(servers) if isinstance(servers, list) else 0
 
-        puntaje = evaluar_vip(liga, home, away, num_servidores)
-        if puntaje < UMBRAL_VIP:
+        es_vip, prioridad, motivo = evaluar_vip(liga, home, away, num_servidores)
+        duelo_log = f"{home} vs {away}" if away else home
+
+        if not es_vip:
+            print(f"[-] Descartado ({motivo}): {duelo_log} [{liga}] ({num_servidores} srv, faltan {int(min_faltantes)}m)")
             continue
 
+        print(f"[+] APROBADO ({motivo} | prio {prioridad}): {duelo_log} [{liga}] ({num_servidores} srv, faltan {int(min_faltantes)}m)")
+
         clave = f"{dt_utc.strftime('%Y%m%d%H%M')}_{re.sub(r'[^a-z0-9]', '', normalizar(home + away))}"
-        if clave not in partidos_vip or puntaje > partidos_vip[clave]["score"]:
+        if clave not in partidos_vip or prioridad > partidos_vip[clave]["priority"]:
             partidos_vip[clave] = {
                 "datetime_obj": dt_utc,
                 "min_faltantes": int(round(min_faltantes)),
@@ -259,11 +316,13 @@ def extraer_partidos_vip():
                 "homeTeam": home,
                 "awayTeam": away,
                 "servers": num_servidores,
-                "score": puntaje,
+                "priority": prioridad,
+                "motivo": motivo,
             }
 
+    print(f"[*] En ventana ({MINUTOS_MIN}-{MINUTOS_MAX} min): {en_ventana} | Aprobados VIP: {len(partidos_vip)}")
     resultado = list(partidos_vip.values())
-    resultado.sort(key=lambda x: (-x["score"], x["datetime_obj"]))
+    resultado.sort(key=lambda x: (-x["priority"], x["datetime_obj"]))
     return resultado
 
 
@@ -273,7 +332,7 @@ def notificar_telegram(partidos):
         return
 
     if not partidos:
-        print("[*] Sin partidos VIP en la ventana de 5-20 minutos. Silencio.")
+        print("[*] Sin partidos VIP en esta franja. Silencio.")
         return
 
     tz_pe = timezone(timedelta(hours=-5))
@@ -282,7 +341,7 @@ def notificar_telegram(partidos):
 
     url_utm = f"https://{DOMINIO_LIMPIO}/?utm_source=telegram&utm_medium=canal&utm_campaign=alerta_vip_10m"
 
-    for p in partidos[:3]:  # Máximo 3 alertas simultáneas para evitar spam
+    for p in partidos[:MAX_ALERTAS_POR_EJECUCION]:
         dt = p["datetime_obj"]
         h_pe = dt.astimezone(tz_pe).strftime("%H:%M")
         h_ar = dt.astimezone(tz_ar).strftime("%H:%M")
@@ -318,11 +377,10 @@ def notificar_telegram(partidos):
             },
             timeout=10,
         )
-        print(f"[*] Enviado '{duelo}' (Score {p['score']}) -> HTTP {res.status_code}")
+        print(f"[*] Enviado '{duelo}' ({p['motivo']}) -> HTTP {res.status_code}")
         time.sleep(1)
 
 
 if __name__ == "__main__":
     vip = extraer_partidos_vip()
-    print(f"[*] Partidos VIP detectados: {len(vip)}")
     notificar_telegram(vip)
