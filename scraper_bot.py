@@ -1,84 +1,110 @@
-import requests
+import html
+import os
 import re
 import time
-import os
+import unicodedata
 from datetime import datetime, timedelta, timezone
+import requests
 
 # ==========================================================
-# 1. CONFIGURACIÓN RÁPIDA (CAMBIA TU DOMINIO AQUÍ)
+# 1. CONFIGURACIÓN PRINCIPAL
 # ==========================================================
 NOMBRE_MARCA = "Futbolero TV"
-DOMINIO_PRINCIPAL = os.environ.get("DOMINIO_WEB", "futbolerotv.live")  # Cambia solo esto si migras
-BOT_TOKEN_TELEGRAM = os.environ.get("MI_TOKEN_SECRETO")
+DOMINIO_PRINCIPAL = os.environ.get("DOMINIO_WEB", "futbolerotv.live")
+BOT_TOKEN_TELEGRAM = os.environ.get("MI_TOKEN_SECRETO", "").strip()
 CANAL_ID_TELEGRAM = "@balonlibre"
 
-MAX_PARTIDOS_MENSAJE = 8   # Cantidad máxima de partidos por mensaje
-PUNTAJE_MINIMO = 10        # Mínimo de puntos para salir en el canal (evita relleno)
-VENTANA_HORAS_ADELANTE = 6 # Solo partidos que empiezan en las próximas 6 horas
+# Ventana para cron cada 15 min: captura partidos que empiezan entre 5 y 20 min adelante
+MINUTOS_MIN = 5
+MINUTOS_MAX = 20
+UMBRAL_VIP = 75  # Estricto: si no hay partidos VIP, el bot guarda silencio
 
-# Limpia automáticamente el dominio (evita errores de https:// duplicado)
 DOMINIO_LIMPIO = DOMINIO_PRINCIPAL.replace("https://", "").replace("http://", "").strip("/")
 
 # ==========================================================
-# 2. PRIORIDAD DE TUS 20 LIGAS Y CLUBES IMPORTANTES
+# 2. FILTROS DE INTELIGENCIA VIP Y BLOQUEO DE SPAM
 # ==========================================================
-# Nivel 1 (+15 pts): Torneos internacionales de máxima audiencia
-LIGAS_NIVEL_1 = [
-    "champions", "campeones de la uefa", "libertadores", "sudamericana",
-    "eliminatorias", "conmebol", "copa américa", "copa america", "mundial"
+PALABRAS_BLOQUEADAS = [
+    # Categorías menores / femeninas
+    "femenino", "femenina", "women", "fem", "sub 20", "sub 19", "sub 17",
+    "u20", "u19", "u17", "u21", "u23", "reserva", "reserves", "juvenil",
+    "youth", "futsal", "playa", "beach", "b team", "castilla", "barca atletic",
+    # Bloqueo de apuestas / spam inyectado por APIs externas
+    "1xbet", "bet365", "betano", "apuesta", "apuestas", "casino", "bono",
+    "promo", "promocion", "registrate", "cuota", "sorteo", "gratis aqui"
 ]
 
-# Nivel 2 (+10 pts): Ligas principales de Europa y América
-LIGAS_NIVEL_2 = [
-    "laliga", "la liga", "españa", "copa del rey",
-    "premier league", "fa cup", "liga 1", "perú", "peru",
-    "liga profesional", "brasileir", "serie a brasil", "liga mx"
+# TIER 1 (+55 pts c/u): Gigantes globales, efecto Messi/CR7 y líderes de tráfico
+TIER_1 = [
+    # Europa Top
+    "real madrid", "barcelona", "fc barcelona", "atletico madrid", "atletico de madrid",
+    "manchester city", "manchester united", "liverpool", "arsenal", "chelsea",
+    "psg", "paris saint germain", "bayern munich", "bayern munchen",
+    "inter milan", "inter de milan", "ac milan", "juventus",
+    # Arabia Saudita (CR7) y MLS (Messi)
+    "al nassr", "inter miami",
+    # Sudamérica Top
+    "boca juniors", "river plate",
+    "flamengo", "palmeiras", "corinthians",
+    "alianza lima", "universitario",
+    "atletico nacional", "millonarios",
+    "nacional", "penarol", "colo colo",
+    # México Top
+    "club america", "chivas", "guadalajara", "cruz azul",
+    # Selecciones Top
+    "argentina", "brasil", "brazil", "peru", "colombia", "uruguay",
+    "mexico", "chile", "ecuador", "espana", "spain", "francia", "france",
+    "inglaterra", "england", "alemania", "germany", "portugal", "italia", "italy"
 ]
 
-# Nivel 3 (+6 pts): Ligas regionales clave y copas
-LIGAS_NIVEL_3 = [
-    "betplay", "colombia", "campeonato chileno", "chile",
-    "ligapro", "ecuador", "campeonato uruguayo", "uruguay",
-    "copa argentina", "mls", "concacaf", "leagues cup"
-]
-
-# Nivel 4 (+3 pts): Resto de Sudamérica y Centroamérica
-LIGAS_NIVEL_4 = [
-    "paraguay", "apf", "bolivia", "fbf", "futve", "venezuela",
-    "centroamérica", "centroamerica", "costa rica", "guatemala", "honduras", "el salvador"
-]
-
-# Clubes y selecciones que disparan la prioridad (+12 pts cada uno)
-CLUBES_Y_SELECCIONES_VIP = [
+# TIER 2 (+35 pts c/u): Grandes por país (disparan en clásicos, copas o con 6+ señales)
+TIER_2 = [
+    # Argentina
+    "racing club", "independiente", "san lorenzo", "rosario central", "newells", "estudiantes",
     # Perú
-    "universitario", "alianza lima", "sporting cristal", "melgar", "cienciano",
-    # España (LaLiga)
-    "real madrid", "barcelona", "atlético de madrid", "atletico madrid", "athletic", "sevilla", "betis", "villarreal",
-    # Inglaterra (Premier)
-    "manchester city", "liverpool", "arsenal", "chelsea", "manchester united", "tottenham", "aston villa", "newcastle",
-    # Argentina y Brasil
-    "boca juniors", "river plate", "racing", "independiente", "san lorenzo", "estudiantes", "vélez", "velez",
-    "flamengo", "palmeiras", "são paulo", "sao paulo", "corinthians", "botafogo", "fluminense", "gremio", "internacional",
-    # México, Sudamérica y MLS
-    "américa", "america", "chivas", "guadalajara", "cruz azul", "pumas", "tigres", "monterrey", "toluca",
-    "atletico nacional", "millonarios", "colo colo", "u de chile", "peñarol", "nacional", "liga de quito", "barcelona sc",
-    "olimpia", "cerro porteño", "bolívar", "bolivar", "inter miami",
-    # Otros gigantes europeos
-    "bayern", "dortmund", "psg", "paris saint", "inter", "milan", "juventus", "napoli",
-    # Selecciones
-    "perú", "peru", "argentina", "brasil", "colombia", "uruguay", "chile", "ecuador", "paraguay", "bolivia", "venezuela",
-    "méxico", "mexico", "españa", "francia", "inglaterra", "alemania", "portugal"
+    "sporting cristal", "melgar",
+    # Colombia
+    "america de cali", "junior", "santa fe", "deportivo cali", "independiente medellin",
+    # Chile
+    "universidad de chile", "u de chile", "universidad catolica",
+    # Ecuador
+    "barcelona sc", "barcelona guayaquil", "ldu quito", "liga de quito", "emelec", "independiente del valle",
+    # Brasil
+    "sao paulo", "santos", "fluminense", "botafogo", "gremio", "internacional",
+    "atletico mineiro", "cruzeiro", "vasco da gama",
+    # Paraguay / Bolivia / Venezuela
+    "olimpia", "cerro porteno", "libertad",
+    "bolivar", "the strongest",
+    "caracas", "deportivo tachira",
+    # México / Norteamérica / Centroamérica
+    "pumas", "tigres", "monterrey", "toluca", "pachuca", "leon",
+    "la galaxy", "lafc",
+    "saprissa", "alajuelense", "herediano",
+    "motagua", "comunicaciones", "municipal",
+    # Europa (Resto de grandes)
+    "sevilla", "real betis", "athletic bilbao", "athletic club", "real sociedad",
+    "tottenham", "newcastle", "aston villa",
+    "napoli", "as roma", "roma", "lazio", "atalanta",
+    "borussia dortmund", "bayer leverkusen", "rb leipzig",
+    "marsella", "marseille", "olympique lyon",
+    "benfica", "porto", "sporting cp", "sporting lisboa",
+    "ajax", "psv", "feyenoord",
+    "galatasaray", "fenerbahce", "celtic", "rangers",
+    # Arabia Saudita (Rivales directos de CR7)
+    "al hilal", "al ittihad", "al ahli"
 ]
 
-PALABRAS_EXCLUIR = [
-    "femenino", "femenina", "women", "reserva", "sub-20", "sub 20", "u20",
-    "u19", "u21", "u23", "juvenil", "amistoso"
+TORNEOS_VIP = [
+    "champions league", "libertadores", "sudamericana", "europa league",
+    "eliminatorias", "mundial", "world cup", "copa america", "eurocopa",
+    "final", "semifinal", "cuartos de final", "clasico", "superclasico"
 ]
 
 # ==========================================================
-# 3. FUENTES DE AGENDA
+# 3. FUENTES DE AGENDA (TU WORKER PRIMERO)
 # ==========================================================
 FUENTES_AGENDA = [
+    "https://clima-app.vilma199474.workers.dev/",
     "https://api.wqxag.com/diaries.json",
     "https://la18hd.su/eventos/json/agenda123.json",
     "https://agenda18.com/agenda.json",
@@ -89,185 +115,214 @@ HEADERS = {
     "Accept": "application/json",
 }
 
-def procesar_fecha(fecha_str, hora_str):
-    try:
-        hora_str = str(hora_str)[:5] if hora_str else "00:00"
-        fecha_obj = datetime.strptime(f"{fecha_str} {hora_str}", "%Y-%m-%d %H:%M")
-        tz_origen = timezone(timedelta(hours=-5))
-        utc_obj = fecha_obj.replace(tzinfo=tz_origen).astimezone(timezone.utc)
-        return utc_obj.strftime("%Y-%m-%dT%H:%M:%SZ"), utc_obj
-    except Exception:
-        now_utc = datetime.now(timezone.utc)
-        return now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), now_utc
 
-def calcular_importancia(liga, local, visita):
-    t_liga = liga.lower()
-    t_local = local.lower()
-    t_visita = visita.lower()
-    t_total = f"{t_liga} {t_local} {t_visita}"
+def normalizar(texto):
+    t = unicodedata.normalize("NFKD", str(texto or ""))
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    t = re.sub(r"[^a-z0-9\s]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return f" {t} "
 
-    puntaje = 0
 
-    if any(p in t_total for p in PALABRAS_EXCLUIR):
-        puntaje -= 18
+def parsear_fecha_utc(d):
+    # 1) Intenta campo ISO directo (ej. clima-app: "2026-12-05T20:00:00Z")
+    for campo in ("datetime", "dateTime", "start", "startTime", "utcDate"):
+        val = d.get(campo)
+        if isinstance(val, str) and "T" in val:
+            try:
+                iso = val.strip().replace("Z", "+00:00")
+                dt = datetime.fromisoformat(iso)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(timezone.utc)
+            except Exception:
+                pass
 
-    if any(l in t_liga for l in LIGAS_NIVEL_1):
-        puntaje += 15
-    elif any(l in t_liga for l in LIGAS_NIVEL_2):
-        puntaje += 10
-    elif any(l in t_liga for l in LIGAS_NIVEL_3):
-        puntaje += 6
-    elif any(l in t_liga for l in LIGAS_NIVEL_4):
-        puntaje += 3
+    # 2) Respaldo: fecha + hora separadas (asume UTC-5 Perú)
+    fecha = d.get("date") or d.get("diary_date") or d.get("date_diary") or ""
+    hora = d.get("time") or d.get("diary_time") or d.get("diary_hour") or ""
+    if fecha and hora:
+        try:
+            hora_limpia = str(hora).strip()[:5]
+            dt_local = datetime.strptime(f"{str(fecha).strip()[:10]} {hora_limpia}", "%Y-%m-%d %H:%M")
+            return dt_local.replace(tzinfo=timezone(timedelta(hours=-5))).astimezone(timezone.utc)
+        except Exception:
+            pass
 
-    for club in CLUBES_Y_SELECCIONES_VIP:
-        if club in t_local:
-            puntaje += 12
-            break
-    for club in CLUBES_Y_SELECCIONES_VIP:
-        if club in t_visita:
-            puntaje += 12
-            break
+    return None
 
-    return puntaje
 
-def extraer_partidos():
+def evaluar_vip(liga, local, visita, num_servidores):
+    texto = normalizar(f"{local} {visita}")
+    liga_norm = normalizar(liga)
+    todo = texto + liga_norm
+
+    # Descarte inmediato por spam, apuestas o categorías menores
+    if any(f" {b} " in todo for b in PALABRAS_BLOQUEADAS):
+        return 0
+
+    puntos = 0
+    hits_t1 = {eq for eq in TIER_1 if f" {eq} " in texto}
+    hits_t2 = {eq for eq in TIER_2 if f" {eq} " in texto}
+
+    # Caso especial: "America" en Liga MX (sin confundir con Copa America)
+    if " america " in texto and (" mx " in liga_norm or " mexico " in liga_norm):
+        hits_t1.add("club america")
+
+    puntos += min(len(hits_t1), 2) * 55
+    puntos += min(len(hits_t2), 2) * 35
+
+    if num_servidores >= 6:
+        puntos += 30
+    elif num_servidores >= 4:
+        puntos += 20
+
+    if any(f" {t} " in todo for t in TORNEOS_VIP):
+        puntos += 30
+
+    return puntos
+
+
+def extraer_partidos_vip():
     timestamp = int(time.time() * 1000)
     datos_json = None
 
     for url_fuente in FUENTES_AGENDA:
         try:
-            res = requests.get(f"{url_fuente}?_={timestamp}", headers=HEADERS, timeout=10)
+            sep = "&" if "?" in url_fuente else "?"
+            res = requests.get(f"{url_fuente}{sep}_={timestamp}", headers=HEADERS, timeout=12)
             res.raise_for_status()
             data = res.json()
             if isinstance(data, dict):
-                data = data.get("data", data.get("record", data.get("response", [])))
+                data = data.get("data") or data.get("record") or data.get("response") or []
             if isinstance(data, list) and len(data) > 0:
                 datos_json = data
+                print(f"[*] Fuente activa: {url_fuente} ({len(data)} registros)")
                 break
-        except Exception:
+        except Exception as e:
+            print(f"[!] Fallo fuente {url_fuente}: {e}")
             continue
 
     if not datos_json:
         return []
 
-    partidos_agrupados = {}
     ahora_utc = datetime.now(timezone.utc)
-    limite_adelante_min = -(VENTANA_HORAS_ADELANTE * 60)
+    partidos_vip = {}
 
     for item in datos_json:
-        d = item.get("attributes", item)
-        titulo = d.get("title", d.get("diary_description", "")).strip()
-        fecha = d.get("date", d.get("diary_date", d.get("date_diary", "")))
-        hora = d.get("time", d.get("diary_time", d.get("diary_hour", "")))
+        d = item.get("attributes", item) if isinstance(item, dict) else {}
         estado = str(d.get("status", "")).lower()
-
-        if not titulo or "finalizado" in estado or "terminado" in estado:
+        if "finalizado" in estado or "terminado" in estado or "finished" in estado:
             continue
 
-        dt_str, dt_utc = procesar_fecha(fecha, hora)
-        min_transcurridos = (ahora_utc - dt_utc).total_seconds() / 60
-
-        # Solo partidos en vivo (hasta 90 min) o que empiecen en las próximas 6 horas
-        if min_transcurridos > 90 or min_transcurridos < limite_adelante_min:
+        dt_utc = parsear_fecha_utc(d)
+        if not dt_utc:
             continue
 
-        liga = "Fútbol"
-        encuentro = titulo
-        if ":" in titulo:
-            liga, encuentro = [p.strip() for p in titulo.split(":", 1)]
-
-        home_team, away_team = encuentro, ""
-        if " vs " in encuentro.lower():
-            equipos = re.split(r'\s+vs\s+', encuentro, flags=re.IGNORECASE)
-            home_team, away_team = equipos[0].strip(), equipos[1].strip()
-
-        puntaje = calcular_importancia(liga, home_team, away_team)
-        if puntaje < PUNTAJE_MINIMO:
+        # Minutos que faltan para el pitazo inicial
+        min_faltantes = (dt_utc - ahora_utc).total_seconds() / 60.0
+        if not (MINUTOS_MIN <= min_faltantes < MINUTOS_MAX):
             continue
 
-        clave = f"{dt_str}_{re.sub(r'[^a-z0-9]', '', encuentro.lower())}"
-        if clave not in partidos_agrupados:
-            partidos_agrupados[clave] = {
+        # Extraer liga y equipos
+        home = str(d.get("homeTeam") or "").strip()
+        away = str(d.get("awayTeam") or "").strip()
+        liga = str(d.get("league") or d.get("competition") or "Fútbol").strip()
+        titulo = str(d.get("title") or d.get("diary_description") or "").strip()
+
+        if not home and titulo:
+            encuentro = titulo
+            if ":" in titulo:
+                liga, encuentro = [p.strip() for p in titulo.split(":", 1)]
+            if " vs " in encuentro.lower():
+                partes = re.split(r"\s+vs\s+", encuentro, flags=re.IGNORECASE)
+                home, away = partes[0].strip(), partes[1].strip()
+            else:
+                home = encuentro
+
+        if not home:
+            continue
+
+        servers = d.get("servers") or d.get("embeds") or []
+        num_servidores = len(servers) if isinstance(servers, list) else 0
+
+        puntaje = evaluar_vip(liga, home, away, num_servidores)
+        if puntaje < UMBRAL_VIP:
+            continue
+
+        clave = f"{dt_utc.strftime('%Y%m%d%H%M')}_{re.sub(r'[^a-z0-9]', '', normalizar(home + away))}"
+        if clave not in partidos_vip or puntaje > partidos_vip[clave]["score"]:
+            partidos_vip[clave] = {
                 "datetime_obj": dt_utc,
+                "min_faltantes": int(round(min_faltantes)),
                 "league": liga,
-                "homeTeam": home_team,
-                "awayTeam": away_team,
-                "score": puntaje
+                "homeTeam": home,
+                "awayTeam": away,
+                "servers": num_servidores,
+                "score": puntaje,
             }
 
-    partidos = list(partidos_agrupados.values())
-    partidos.sort(key=lambda x: (-x["score"], x["datetime_obj"]))
-    return partidos
+    resultado = list(partidos_vip.values())
+    resultado.sort(key=lambda x: (-x["score"], x["datetime_obj"]))
+    return resultado
+
 
 def notificar_telegram(partidos):
-    if not partidos:
-        print("[*] Sin partidos importantes en esta franja. No se envía mensaje.")
+    if not BOT_TOKEN_TELEGRAM:
+        print("[!] Falta la variable de entorno MI_TOKEN_SECRETO.")
         return
 
-    tz_pe = timezone(timedelta(hours=-5))  # Perú / Colombia / Ecuador
-    tz_ar = timezone(timedelta(hours=-3))  # Argentina / Uruguay / Brasil
-    tz_mx = timezone(timedelta(hours=-6))  # México (CDMX)
+    if not partidos:
+        print("[*] Sin partidos VIP en la ventana de 5-20 minutos. Silencio.")
+        return
 
-    hora_actual_pe = datetime.now(timezone.utc).astimezone(tz_pe).hour
+    tz_pe = timezone(timedelta(hours=-5))
+    tz_ar = timezone(timedelta(hours=-3))
+    tz_mx = timezone(timedelta(hours=-6))
 
-    if hora_actual_pe < 12:
-        encabezado = f"⚽ <b>{NOMBRE_MARCA.upper()} ▷ Agenda de la Mañana</b>\n"
-        campana = "agenda_manana"
-    elif hora_actual_pe < 17:
-        encabezado = f"🔴 <b>{NOMBRE_MARCA.upper()} ▷ Partidos de la Tarde</b>\n"
-        campana = "agenda_tarde"
-    else:
-        encabezado = f"🔥 <b>{NOMBRE_MARCA.upper()} ▷ Jornada Estelar de Noche</b>\n"
-        campana = "agenda_noche"
+    url_utm = f"https://{DOMINIO_LIMPIO}/?utm_source=telegram&utm_medium=canal&utm_campaign=alerta_vip_10m"
 
-    url_utm = (
-        f"https://{DOMINIO_LIMPIO}/"
-        f"?utm_source=telegram&utm_medium=canal&utm_campaign={campana}"
-    )
-
-    mensaje = encabezado + "<i>Señales en vivo HD y Modo Multipantallas</i>\n\n"
-
-    for p in partidos[:MAX_PARTIDOS_MENSAJE]:
+    for p in partidos[:3]:  # Máximo 3 alertas simultáneas para evitar spam
         dt = p["datetime_obj"]
         h_pe = dt.astimezone(tz_pe).strftime("%H:%M")
         h_ar = dt.astimezone(tz_ar).strftime("%H:%M")
         h_mx = dt.astimezone(tz_mx).strftime("%H:%M")
 
-        liga = str(p["league"]).replace("<", "").replace(">", "").replace("&", "y")
-        local = str(p["homeTeam"]).replace("<", "").replace(">", "").replace("&", "y")
-        visita = str(p["awayTeam"]).replace("<", "").replace(">", "").replace("&", "y")
+        liga = html.escape(p["league"])
+        local = html.escape(p["homeTeam"])
+        visita = html.escape(p["awayTeam"])
         duelo = f"{local} vs {visita}" if visita else local
+        mins = max(1, p["min_faltantes"])
 
-        mensaje += f"🏆 <b>{liga}</b>\n"
-        mensaje += f"⚽ {duelo}\n"
-        mensaje += f"⏰ {h_pe} PE/CO · {h_ar} AR · {h_mx} MX\n\n"
+        mensaje = (
+            f"🔴 <b>¡EN {mins} MINUTOS! · PARTIDO VIP</b>\n\n"
+            f"🏆 <b>{liga}</b>\n"
+            f"⚽ <b>{duelo}</b>\n"
+            f"⏰ {h_pe} PE/CO · {h_ar} AR/UY · {h_mx} MX\n\n"
+            f"⚡ <i>Señales HD activas y enlaces de respaldo sin cortes</i>\n"
+            f"👇 <b>Entra ahora antes de que inicie:</b>"
+        )
 
-    mensaje += f"👇 <b>Toca el botón para entrar directo a {DOMINIO_LIMPIO}</b>"
-
-    res = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN_TELEGRAM}/sendMessage",
-        json={
-            "chat_id": CANAL_ID_TELEGRAM,
-            "text": mensaje,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-            "reply_markup": {
-                "inline_keyboard": [
-                    [
-                        {
-                            "text": "📺 VER PARTIDOS EN VIVO AQUÍ",
-                            "url": url_utm
-                        }
+        res = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN_TELEGRAM}/sendMessage",
+            json={
+                "chat_id": CANAL_ID_TELEGRAM,
+                "text": mensaje,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [{"text": "📺 VER PARTIDO EN VIVO HD", "url": url_utm}]
                     ]
-                ]
-            }
-        },
-        timeout=10
-    )
-    print(f"[*] Respuesta Telegram: {res.status_code} | {res.text}")
+                },
+            },
+            timeout=10,
+        )
+        print(f"[*] Enviado '{duelo}' (Score {p['score']}) -> HTTP {res.status_code}")
+        time.sleep(1)
+
 
 if __name__ == "__main__":
-    partidos_vip = extraer_partidos()
-    print(f"[*] Partidos seleccionados: {len(partidos_vip)}")
-    notificar_telegram(partidos_vip)
+    vip = extraer_partidos_vip()
+    print(f"[*] Partidos VIP detectados: {len(vip)}")
+    notificar_telegram(vip)
