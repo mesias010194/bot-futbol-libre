@@ -351,10 +351,11 @@ def notificar_telegram(partidos):
         local = html.escape(p["homeTeam"])
         visita = html.escape(p["awayTeam"])
         duelo = f"{local} vs {visita}" if visita else local
+        duelo_titulo = f"{local.upper()} vs {visita.upper()}" if visita else local.upper()
         mins = max(1, p["min_faltantes"])
 
         mensaje = (
-            f"🔴 <b>¡EN {mins} MINUTOS! · PARTIDO VIP</b>\n\n"
+            f"🟢 <b>{duelo_titulo} — EN {mins} MIN (HD)</b>\n\n"
             f"🏆 <b>{liga}</b>\n"
             f"⚽ <b>{duelo}</b>\n"
             f"⏰ {h_pe} PE/CO · {h_ar} AR/UY · {h_mx} MX\n\n"
